@@ -80,6 +80,28 @@ export interface RawCrop {
   values: number[];
 }
 
+/** A raw frame for the raw view (/api/raw/frame): DN, row by row; every step-th pixel of the raw frame. */
+export interface RawFrame {
+  width: number;
+  height: number;
+  step: number;
+  bits: number;
+  rawWidth: number;
+  rawHeight: number;
+  time: number;
+  data: Uint16Array;
+}
+
+/** One of the sensor driver's own menu or on/off controls (e.g. a readout mode). */
+export interface DriverSetting {
+  id: number;
+  name: string;
+  type: "menu" | "bool";
+  value: number;
+  default: number;
+  options: [number, string][];
+}
+
 export interface Histogram {
   bits?: number;
   channels?: Record<string, number[]>;
@@ -215,6 +237,8 @@ export const api = {
   setPreview: (quality: string) => post<PreviewQuality>("/api/preview", { quality }),
   tuning: () => get<{ current: string | null; files: string[] }>("/api/tuning"),
   setTuning: (path: string | null) => post<{ instance: string }>("/api/tuning", { path }),
+  driverSettings: () => get<DriverSetting[]>("/api/driver_settings"),
+  setDriverSetting: (id: number, value: number) => put<DriverSetting[]>("/api/driver_settings", { id, value }),
   cameraOverlay: () => get<CameraOverlay>("/api/camera_overlay"),
   setCameraOverlay: (overlay: string, port: "cam0" | "cam1", mono: boolean) =>
     put<CameraOverlay>("/api/camera_overlay", { overlay, port, mono }),
@@ -223,6 +247,16 @@ export const api = {
   setRois: (rois: Roi[]) => put<Roi[]>("/api/rois", rois.map(({ name, x, y, w, h }) => ({ name, x, y, w, h }))),
   noise: (frames: number, roi: number[] | null) => post<Noise>("/api/noise", { frames, roi }),
   histogram: () => get<Histogram>("/api/histogram"),
+  /** The latest raw frame, or null if there is none newer than `after` (a RawFrame time). */
+  rawFrame: async (after?: number): Promise<RawFrame | null> => {
+    const r = await fetch(`/api/raw/frame${after === undefined ? "" : `?after=${after}`}`, { cache: "no-store" });
+    if (r.status === 204) return null;
+    if (!r.ok) throw new ApiError(errorText(await r.json().catch(() => null), r.statusText), r.status);
+    const n = (k: string) => Number(r.headers.get(k));
+    return { width: n("X-Width"), height: n("X-Height"), step: n("X-Step"), bits: n("X-Bits"),
+      rawWidth: n("X-Raw-Width"), rawHeight: n("X-Raw-Height"), time: n("X-Time"),
+      data: new Uint16Array(await r.arrayBuffer()) };
+  },
   rawCrop: (x: number, y: number, w: number, h: number) =>
     get<RawCrop>(`/api/raw/crop?x=${x}&y=${y}&w=${w}&h=${h}`),
   ispStats: () => get<IspStats>("/api/isp_stats"),

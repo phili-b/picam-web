@@ -166,6 +166,28 @@ def set_mode(index: int = Body(..., embed=True)):
     return {"mode": index, "rois": service.rois()}
 
 
+@app.get("/api/driver_settings", summary="The sensor driver's own menu and on/off controls (e.g. a readout "
+                                         "mode): [{id, name, type, value, default, options: [[value, name]]}]")
+def driver_settings():
+    try:
+        return service.driver_settings()
+    except OSError as e:
+        _unavailable(f"the sensor driver: {e}")
+
+
+@app.put("/api/driver_settings", summary="Set a driver setting by id; the stream is restarted (the sensor must "
+                                         "not stream to change it), the controls set are kept. The driver keeps "
+                                         "the value until it is reloaded (reboot)")
+def set_driver_setting(id: int = Body(..., embed=True), value: int = Body(..., embed=True)):
+    try:
+        return service.set_driver_setting(id, value)
+    except (KeyError, ValueError) as e:
+        _bad(e.args[0] if e.args else e)
+    except OSError as e:
+        log.exception("driver setting failed")
+        _unavailable(f"setting it failed: {e}")
+
+
 @app.get("/api/frames", summary="Frame counter, measured/expected fps, dropped frames, the raw area the "
                                 "preview shows (view = [x0, y0, x1, y1] in raw pixels)")
 def frames():
@@ -330,6 +352,21 @@ def raw_crop(x: int, y: int, w: int = Query(..., ge=1, le=128), h: int = Query(.
         _bad(e)
     except RuntimeError as e:
         _unavailable(e)
+
+
+@app.get("/api/raw/frame", summary="The latest analysed raw frame (4 a second) for the raw view: little-endian "
+                                   "uint16 DN, row by row. Headers X-Width and X-Height (of the data), X-Step "
+                                   "(frames over 2048 pixels across: every step-th pixel), X-Bits, X-Raw-Width, "
+                                   "X-Raw-Height and X-Time. 204 if there is none newer than `after` (an X-Time)")
+def raw_frame(after: float | None = None):
+    try:
+        data, info = service.raw_frame(after)
+    except RuntimeError as e:
+        _unavailable(e)
+    if data is None:
+        return Response(status_code=204)
+    headers = {f"X-{k.replace('_', '-').title()}": str(v) for k, v in info.items()}
+    return Response(data, media_type="application/octet-stream", headers={**headers, "Cache-Control": "no-store"})
 
 
 @app.get("/api/histogram", summary="Live raw histogram (per channel)")

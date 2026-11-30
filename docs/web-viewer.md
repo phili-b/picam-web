@@ -31,6 +31,15 @@ in DN), from 14 with a pixel grid and from 34 with each pixel's value. The bar u
 shows the zoom and the raw position under the cursor, with its value in DN when zoomed in. The raw
 values are those of the last analysed frame (4 per second).
 
+**RAW** (under the preview) shows the raw frame instead of the processed preview: the sensor's pixel
+values before the ISP, as a grey image of the colour filter mosaic, at 4 frames per second (the
+analysed frames; the MJPEG stream is not read meanwhile). **min** and **max** set the display range in DN
+(of the sensor's bit depth): min is black, max white, linear in between, so a narrow range shows small
+offsets such as fixed pattern noise. **Auto** sets the range to the current frame (0.1 % to 99.9 % of its
+pixels), **Full** to 0 to the largest value. The browser keeps the switch and the range. With the
+ams-OSRAM libcamera fork's FPN correction on, the raw frame is the corrected one. Frames over 2048 pixels
+across are shown subsampled; zoom in for the full-resolution pixels and their values.
+
 ## Tabs
 
 ### Controls
@@ -38,6 +47,7 @@ values are those of the last analysed frame (4 per second).
 | Item | |
 |------|-|
 | Sensor mode | format, size, bit depth and maximum fps; switching restarts the camera |
+| Driver settings | the sensor driver's own menu and on/off controls, as the driver lists them (e.g. the poncha110's **CDS Mode**: analogue or digital correlated double sampling); only shown when the driver has any. Changing one restarts the stream, because the sensor must not stream for it; the exposure and gain you set are kept. The driver keeps the value until it is reloaded (reboot) |
 | Denoise profile | only shown when the sensor has tuning files named `<sensor model>_tdn_<profile>.json` (for the poncha110: light, medium, strong, max, from the ams-OSRAM libcamera fork): restarts the camera with that tuning file, as the Tuning file section does, because libcamera reads the denoise settings only when the camera opens. off goes back to the default tuning. It is the temporal denoise of the processed image (preview, JPEG), not of the raw frames; a stronger profile follows movement more slowly |
 | Auto exposure | on: exposure and gain follow the camera; off: set them by hand |
 | Exposure [µs], Gain | slider (on a log scale) or number; applied when released. The limits are those of the current sensor mode (its exposure range, narrowed to what libcamera reports) and follow a mode switch; a typed value outside them is brought back into range. The limits in force are printed under the fields. With auto exposure off, the fields show what the camera applies, also after a tab switch |

@@ -37,6 +37,8 @@ returns 503 while the service recovers the camera in the background.
 | DELETE | `/api/controls/remembered` | | forgets the stored controls: the next start uses the defaults |
 | GET | `/api/metadata` | | metadata of the latest frame (ISP statistics blobs left out) |
 | POST | `/api/mode` | body: `{"index": n}` | `{"mode": n, "rois": [...]}`; restarts the camera in that sensor mode and remembers it; 503 if libcamera refuses the mode |
+| GET | `/api/driver_settings` | | the sensor driver's own menu and on/off controls (V4L2 driver-specific controls of its sub-device; register access controls left out): `[{id, name, type ("menu" or "bool"), value, default, options: [[value, name]]}]`; `[]` without any |
+| PUT | `/api/driver_settings` | body: `{"id": n, "value": v}` | the settings after the change. Stops the camera, sets the control, configures the camera again and restores the controls set; 400 for an unknown id or value, 503 if the driver refuses it |
 | GET | `/api/frames` | | `error`, `frames`, `dropped`, `fps`, `expected_fps`, `last_gap_ms`, `max_gap_ms`, `view` (the raw area the preview shows, `[x0, y0, x1, y1]` in raw pixels) |
 | POST | `/api/frames/reset` | | the same, after resetting the counters |
 
@@ -70,6 +72,7 @@ during a noise capture stops it with 400 ("the sensor mode changed during the ca
 
 | Method | Path | Parameters | Response |
 |--------|------|------------|----------|
+| GET | `/api/raw/frame` | query `after` (optional, an `X-Time` from before) | the last analysed raw frame (4 per second, no capture) as little-endian uint16 DN, row by row. Headers `X-Width`, `X-Height` (of the data), `X-Step` (frames over 2048 pixels across: every step-th pixel of every step-th row), `X-Bits`, `X-Raw-Width`, `X-Raw-Height`, `X-Time`. 204 when there is no newer frame than `after` |
 | GET | `/api/raw/crop` | query `x`, `y`, `w`, `h` (w and h 1-128) | pixel values in DN of that raw area of the last analysed frame (4 per second, no capture): `x`, `y`, `w`, `h` (clipped to the frame), `bits`, `width`, `height`, `age_s`, `values` (row by row) |
 | GET | `/api/histogram` | | `bits`, `channels` (`{name: counts}`, R/G/B or Y, up to 256 bins), `mean`, `min`, `max`; or `{"error": ...}` |
 | GET | `/api/rois` | | `[{name, x, y, w, h, mean, view}]`; `view` = `[u0, v0, u1, v1]` position on the preview (0..1) |

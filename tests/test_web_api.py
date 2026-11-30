@@ -187,6 +187,53 @@ def test_raw_crop_and_view(client):
     assert client.get("/api/frames").json()["view"] == [0, 0, 640, 480]
 
 
+def test_raw_frame(client):
+    wait_for(lambda: client.get("/api/raw/frame").status_code == 200)
+    r = client.get("/api/raw/frame")
+    w, h, step, bits = (int(r.headers[k]) for k in ("X-Width", "X-Height", "X-Step", "X-Bits"))
+    assert (w, h, step, bits) == (640, 480, 1, 12)
+    assert (r.headers["X-Raw-Width"], r.headers["X-Raw-Height"]) == ("640", "480")
+    img = np.frombuffer(r.content, "<u2").reshape(h, w)
+    assert img.max() < 4096
+    assert client.get(f"/api/raw/frame?after={r.headers['X-Time']}").status_code in (200, 204)
+    assert client.get("/api/raw/frame?after=1e12").status_code == 204   # nothing newer
+
+
+def test_raw_frame_subsamples_large_frames(monkeypatch):
+    service = camera_service.CameraService.__new__(camera_service.CameraService)
+    service.live = type("Live", (), {"last_image": (np.arange(4100 * 3, dtype=np.uint16).reshape(3, 4100), 10, 5.0),
+                                     "error": None})()
+    data, info = service.raw_frame()
+    assert (info["step"], info["width"], info["height"], info["raw_width"]) == (3, 1367, 1, 4100)
+    assert np.frombuffer(data, "<u2")[:3].tolist() == [0, 3, 6]
+
+
+def test_driver_settings(client):
+    s = client.get("/api/driver_settings").json()
+    assert [(x["name"], x["value"]) for x in s] == [("Readout Mode", 0)]
+    cid = s[0]["id"]
+    client.post("/api/controls", json={"AeEnable": False, "ExposureTime": 5000})
+    s = client.put("/api/driver_settings", json={"id": cid, "value": 1}).json()
+    assert s[0]["value"] == 1
+    assert server.service.requested["ExposureTime"] == 5000   # the controls are kept
+    wait_for(lambda: server.service.health.state == "streaming")
+    assert client.put("/api/driver_settings", json={"id": cid, "value": 7}).status_code == 400
+    assert client.put("/api/driver_settings", json={"id": 1, "value": 0}).status_code == 400
+    client.put("/api/driver_settings", json={"id": cid, "value": 0})
+
+
+def test_driver_setting_failure_restarts_the_camera(client, monkeypatch):
+    import sensor_regs as sr
+    ds = sr.open_driver_settings(None)
+
+    def fail(cid, value):
+        raise OSError(16, "Device or resource busy")
+    monkeypatch.setattr(ds, "set", fail)
+    r = client.put("/api/driver_settings", json={"id": ds.CID, "value": 1})
+    assert r.status_code == 503 and "busy" in r.json()["detail"]
+    wait_for(lambda: server.service.health.state == "streaming")
+
+
 def test_isp_stats(client):
     assert client.get("/api/isp_stats").json()["enabled"] is False
     client.post("/api/isp_stats/enable", json={"enabled": True})

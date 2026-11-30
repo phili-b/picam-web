@@ -93,3 +93,23 @@ class FakeSubdev:
                     self._access(True, value)
                 else:
                     self.values[cid] = value
+
+
+class FakeDriverSettings:
+    """A driver with one readout mode menu, like sensor_regs.DriverSettings (for open_driver_settings)."""
+
+    CID = 0x00981900
+
+    def __init__(self, info=None):
+        self.value = 0
+        self.writes = []
+
+    def list(self):
+        return [{"id": self.CID, "name": "Readout Mode", "type": "menu", "value": self.value, "default": 0,
+                 "options": [[0, "Mode A"], [1, "Mode B"]]}]
+
+    def set(self, cid, value):
+        if cid != self.CID:
+            raise OSError(errno.EINVAL, "Invalid argument")
+        self.value = value
+        self.writes.append((cid, value))

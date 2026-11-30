@@ -192,8 +192,9 @@ class CameraService:
             threading.Thread(target=self._systemd_watchdog, args=(interval,), daemon=True).start()
 
     # Camera ------------------------------------------------------------------------------
-    def configure(self, mode_index):
-        """(Re)start the camera in sensor mode mode_index with the JPEG preview stream."""
+    def configure(self, mode_index, while_stopped=None):
+        """(Re)start the camera in sensor mode mode_index with the JPEG preview stream. while_stopped is
+        called once the sensor has stopped streaming, before the camera is configured (driver settings)."""
         from picamera2.encoders import JpegEncoder
         from picamera2.outputs import FileOutput
         with self.lock:
@@ -205,6 +206,12 @@ class CameraService:
                     log.warning("stop_encoder: %s", e)
                 self.encoder = None
             self.picam2.stop()
+            failure = None
+            if while_stopped:
+                try:
+                    while_stopped()
+                except Exception as e:  # noqa: BLE001 - the camera must start again; raised below
+                    failure = e
             w, h = mode["size"]
             preview = PREVIEW_QUALITIES[self.preview_quality]
             sw = min(preview["width"] or w, w) & ~1
@@ -228,6 +235,34 @@ class CameraService:
             self.frame_stats.reset()
             self.started = time.monotonic()
             self.health.set("starting", f"Starting sensor mode {mode['unpacked']} {w}x{h}")
+            if failure:
+                raise failure
+
+    # Driver settings -----------------------------------------------------------------------
+    def _driver_settings(self):
+        return sensor_regs.open_driver_settings(self.sensor_info) if self.sensor_info else None
+
+    def driver_settings(self):
+        """The sensor driver's own menu and on/off controls (sensor_regs.DriverSettings); [] without."""
+        ds = self._driver_settings()
+        return ds.list() if ds else []
+
+    def set_driver_setting(self, cid, value):
+        """Set a driver setting. The sensor must not stream for that, so the camera is stopped, the
+        control set and the camera configured again; the controls set are kept. Returns driver_settings()."""
+        ds = self._driver_settings()
+        setting = next((s for s in (ds.list() if ds else []) if s["id"] == cid), None)
+        if setting is None:
+            raise KeyError(f"the sensor driver has no setting 0x{cid:08x}")
+        if value not in [v for v, _ in setting["options"]]:
+            raise ValueError(f"{setting['name']}: {value} is not one of "
+                             + ", ".join(f"{v} ({n})" for v, n in setting["options"]))
+        with self.lock:
+            controls = dict(self.requested)
+            self.configure(self.mode_index, while_stopped=lambda: ds.set(cid, value))
+            if controls:
+                self.set_controls(controls)
+        return ds.list()
 
     # Health and recovery ------------------------------------------------------------------
     @property
@@ -585,6 +620,24 @@ class CameraService:
         return out
 
     MAX_CROP_PIXELS = 128 * 128
+    MAX_RAW_VIEW = 2048   # the raw view gets every step-th pixel of larger frames
+
+    def raw_frame(self, after=None):
+        """The latest analysed raw frame (4 a second) for the raw view: (bytes, info). The bytes are
+        little-endian uint16 DN, row by row; frames over MAX_RAW_VIEW pixels across are subsampled
+        (every info["step"]-th pixel of every step-th row). (None, None) if that frame is not newer than
+        `after` (an info["time"] from before)."""
+        last = self.live.last_image
+        if last is None:
+            raise RuntimeError(self.live.error or "no analysed frame yet")
+        img, bits, at = last
+        if after is not None and at <= after:
+            return None, None
+        height, width = img.shape
+        step = -(-max(width, height) // self.MAX_RAW_VIEW)
+        sub = np.ascontiguousarray(img[::step, ::step], dtype="<u2")
+        return sub.tobytes(), {"width": sub.shape[1], "height": sub.shape[0], "step": step, "bits": bits,
+                               "raw_width": width, "raw_height": height, "time": at}
 
     def raw_crop(self, x, y, w, h):
         """Pixel values (DN) of a raw area of the latest analysed frame (updated 4 times a second).

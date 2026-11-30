@@ -139,6 +139,92 @@ class Subdev:
         return True
 
 
+class _QueryExtCtrl(ctypes.Structure):
+    _fields_ = [("id", ctypes.c_uint32), ("type", ctypes.c_uint32), ("name", ctypes.c_char * 32),
+                ("minimum", ctypes.c_int64), ("maximum", ctypes.c_int64), ("step", ctypes.c_uint64),
+                ("default_value", ctypes.c_int64), ("flags", ctypes.c_uint32), ("elem_size", ctypes.c_uint32),
+                ("elems", ctypes.c_uint32), ("nr_of_dims", ctypes.c_uint32), ("dims", ctypes.c_uint32 * 4),
+                ("reserved", ctypes.c_uint32 * 32)]
+
+
+class _QueryMenu(ctypes.Structure):
+    _pack_ = 1  # struct v4l2_querymenu is packed
+    _fields_ = [("id", ctypes.c_uint32), ("index", ctypes.c_uint32), ("name", ctypes.c_char * 32),
+                ("reserved", ctypes.c_uint32)]
+
+
+VIDIOC_QUERY_EXT_CTRL = _iowr(103, ctypes.sizeof(_QueryExtCtrl))
+VIDIOC_QUERYMENU = _iowr(37, ctypes.sizeof(_QueryMenu))
+CTRL_FLAG_NEXT_CTRL = 0x80000000
+CTRL_FLAG_DISABLED, CTRL_FLAG_READ_ONLY = 0x0001, 0x0004
+CTRL_TYPE_BOOLEAN, CTRL_TYPE_MENU = 2, 3
+# Driver-specific controls of the user class (V4L2_CID_USER_BASE + 0x1000 up to the next class)
+PRIVATE_CIDS = range(0x00980900 + 0x1000, 0x00990000)
+
+
+class DriverSettings:
+    """The sensor driver's own menu and on/off controls on its sub-device (e.g. a readout mode), found
+    by asking the driver which controls it has: nothing sensor-specific here. Like flips, such controls
+    can usually be set only while the sensor does not stream."""
+
+    def __init__(self, path, exclude=()):
+        self.path = path
+        self.exclude = set(exclude)
+
+    def list(self):
+        """[{id, name, type ("menu" or "bool"), value, default, options [[value, name]]}]."""
+        sd = Subdev(self.path)
+        fd = sd.fd
+        try:
+            out, q = [], _QueryExtCtrl(id=PRIVATE_CIDS.start - 1)
+            while True:
+                q = _QueryExtCtrl(id=q.id | CTRL_FLAG_NEXT_CTRL)
+                try:
+                    fcntl.ioctl(fd, VIDIOC_QUERY_EXT_CTRL, q)
+                except OSError:
+                    break  # no more controls
+                if q.id not in PRIVATE_CIDS:
+                    break
+                if (q.id in self.exclude or q.type not in (CTRL_TYPE_BOOLEAN, CTRL_TYPE_MENU)
+                        or q.flags & (CTRL_FLAG_DISABLED | CTRL_FLAG_READ_ONLY)):
+                    continue
+                if q.type == CTRL_TYPE_MENU:
+                    options = []
+                    for i in range(q.minimum, q.maximum + 1):
+                        m = _QueryMenu(id=q.id, index=i)
+                        try:
+                            fcntl.ioctl(fd, VIDIOC_QUERYMENU, m)
+                        except OSError:
+                            continue  # a hole in the menu
+                        options.append([i, m.name.decode(errors="replace")])
+                else:
+                    options = [[0, "off"], [1, "on"]]
+                out.append({"id": q.id, "name": q.name.decode(errors="replace"),
+                            "type": "menu" if q.type == CTRL_TYPE_MENU else "bool",
+                            "value": sd.get(q.id)[0], "default": q.default_value, "options": options})
+            return out
+        finally:
+            sd.close()
+
+    def set(self, cid, value):
+        sd = Subdev(self.path)
+        try:
+            sd.set((cid, value))
+        finally:
+            sd.close()
+
+
+def open_driver_settings(info):
+    """DriverSettings of the sensor's sub-device, or None without one. The register access and context
+    controls of a sensor profile are left out: the Registers tab has them."""
+    path = find_subdev(info)
+    if not path:
+        return None
+    base = info.profile.driver_cid_base
+    exclude = () if base is None else [base + c for c in range(CID_REG_VALUE + 1)]
+    return DriverSettings(path, exclude)
+
+
 def find_subdev(info, sysfs="/sys/class/video4linux"):
     """/dev/v4l-subdevN of the sensor, or None."""
     for d in sorted(glob.glob(os.path.join(sysfs, "v4l-subdev*"))):

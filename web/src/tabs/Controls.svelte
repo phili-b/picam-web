@@ -8,6 +8,7 @@
   import CameraModel from "../components/CameraModel.svelte";
   import DenoiseProfile from "../components/DenoiseProfile.svelte";
   import PreviewQuality from "../components/PreviewQuality.svelte";
+  import DriverSettings from "../components/DriverSettings.svelte";
 
   let ae = $state(true);
   let exposure = $state(10000);   // us
@@ -161,6 +162,8 @@
     {/each}
   </select>
 </div>
+
+<DriverSettings />
 
 <PreviewQuality />
 

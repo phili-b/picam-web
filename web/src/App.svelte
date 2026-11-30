@@ -1,5 +1,6 @@
 <script lang="ts">
   import Viewer from "./components/Viewer.svelte";
+  import RawViewBar from "./components/RawViewBar.svelte";
   import HealthBanner from "./components/HealthBanner.svelte";
   import Controls from "./tabs/Controls.svelte";
   import Capture from "./tabs/Capture.svelte";
@@ -37,6 +38,7 @@
   <section class="view">
     <HealthBanner />
     <Viewer />
+    <RawViewBar />
     <div class="status" class:error={!!f?.error} data-testid="status">
       {#if f}{f.error ?? `${f.fps.toFixed(1)} fps · ${f.frames} frames · ${f.dropped} dropped`}{/if}
     </div>

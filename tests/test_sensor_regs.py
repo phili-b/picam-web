@@ -16,6 +16,7 @@ import sensor_regs as sr  # noqa: E402
 import smbus2  # noqa: E402  (the simulated one)
 
 sr.SMBus, sr.i2c_msg = smbus2.SMBus, smbus2.i2c_msg
+_open_driver_settings = sr.open_driver_settings  # the simulator replaces it
 
 
 def regs(model, driver=True, streaming=True):
@@ -113,3 +114,18 @@ def test_find_subdev(tmp_path):
     (tmp_path / "v4l-subdev0" / "name").write_text("rp1-cfe-csi2\n")
     assert sr.find_subdev(sr.SensorInfo("duocam", 10, 0x36), str(tmp_path)) == "/dev/v4l-subdev3"
     assert sr.find_subdev(sr.SensorInfo("fakecam", 4, 0x54), str(tmp_path)) is None
+
+
+def test_v4l2_query_struct_sizes():
+    # struct v4l2_query_ext_ctrl and the packed struct v4l2_querymenu (linux/videodev2.h)
+    assert ctypes.sizeof(sr._QueryExtCtrl) == 232 and ctypes.sizeof(sr._QueryMenu) == 44
+    assert sr.VIDIOC_QUERY_EXT_CTRL == 0xC0E85667 and sr.VIDIOC_QUERYMENU == 0xC02C5625
+
+
+def test_driver_settings_leave_out_the_register_controls(monkeypatch):
+    monkeypatch.setattr(sr, "find_subdev", lambda info: "/dev/v4l-subdev9")
+    ds = _open_driver_settings(sr.SensorInfo("duocam", 10, 0x36))
+    base = sr.SensorInfo("duocam", 10, 0x36).profile.driver_cid_base
+    assert ds.path == "/dev/v4l-subdev9" and base + sr.CID_REG_VALUE in ds.exclude
+    monkeypatch.setattr(sr, "find_subdev", lambda info: None)
+    assert _open_driver_settings(sr.SensorInfo("duocam", 10, 0x36)) is None
