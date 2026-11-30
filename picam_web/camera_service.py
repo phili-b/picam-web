@@ -269,8 +269,8 @@ class CameraService:
         exposure, and store them (fpn.write_maps). With electrical_black the sensor reads its pixels
         without their charge, so the lens can stay open; these maps hold the column pattern. Without it
         the frames are normal dark frames (switch the light off or cover the lens first), for the full
-        frame mode. libcamera corrects only the ISP input, never the raw stream, so this works with the
-        correction on or off. The camera is then configured again, which loads the new maps; the
+        frame mode. libcamera corrects the raw stream too, so a correction that is on is switched off
+        while the frames are captured. The camera is then configured again, which loads the new maps; the
         controls set are kept."""
         model = str(self.picam2.camera_properties.get("Model", "")).lower()
         eb = fpn.electrical_black(model)
@@ -284,7 +284,11 @@ class CameraService:
             # what auto exposure chose, else what was set (the metadata lags it)
             manual = None if controls.get("AeEnable", True) is not False else controls.get("ExposureTime")
             exposure = int(manual or self.metadata.get("ExposureTime") or 10000)
+            was_on = fpn.status()["enabled"]
             try:
+                if was_on:   # the maps must come from uncorrected raw frames
+                    fpn.set_enabled(False)
+                    self.configure(self.mode_index)
                 self.capture_request().release()   # the sensor does not answer on I2C right at stream start
                 if electrical_black:
                     self.regs.write(reg, value)
@@ -297,9 +301,13 @@ class CameraService:
                     if electrical_black:
                         self.regs.write(reg, 0)
                 finally:
-                    self.configure(self.mode_index)   # also loads the new maps
-                    if controls:
-                        self.set_controls(controls)
+                    try:
+                        if was_on:
+                            fpn.set_enabled(True)
+                    finally:
+                        self.configure(self.mode_index)   # also loads the new maps
+                        if controls:
+                            self.set_controls(controls)
         result = {"sensor": model, "frames": frames, "exposure_us": exposure,
                   "source": "electrical black" if electrical_black else "dark frame", "auto": auto,
                   "time": time.time(),

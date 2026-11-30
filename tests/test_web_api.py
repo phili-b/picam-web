@@ -306,6 +306,28 @@ def test_fpn(client, monkeypatch, tmp_path):
     client.post("/api/controls", json={"AeEnable": True})
 
 
+def test_fpn_calibrate_uses_uncorrected_frames(client, monkeypatch, tmp_path):
+    """libcamera corrects the raw stream too: a correction that is on is off while the maps are captured."""
+    svc = server.service
+    import fpn
+    calibration, link = tmp_path / "fpn", tmp_path / "fpn-active"
+    calibration.mkdir()
+    try:
+        (tmp_path / "probe").symlink_to(calibration)
+    except OSError:
+        pytest.skip("no symlinks here (Windows without developer mode)")
+    monkeypatch.setenv("PICAM_FPN_DIR", str(calibration))
+    monkeypatch.setenv("PICAM_FPN_LINK", str(link))
+    monkeypatch.setitem(fpn.ELECTRICAL_BLACK, "fakecam", (0x0017, 2, {0: 1.0}))
+    fpn.set_enabled(True)
+    seen = []
+    average = svc._average_frames
+    monkeypatch.setattr(svc, "_average_frames", lambda *a: (seen.append(fpn.status()["enabled"]), average(*a))[1])
+    assert client.post("/api/fpn/calibrate", json={"frames": 10}).status_code == 200
+    assert seen == [False] and fpn.status()["enabled"]
+    wait_for(lambda: svc.health.state == "streaming")
+
+
 def test_fpn_calibrate(client, monkeypatch, tmp_path):
     """Electrical black calibration: one map per gain code at the current exposure, the old maps kept, the
     register written back to 0, the correction state and the controls as before."""

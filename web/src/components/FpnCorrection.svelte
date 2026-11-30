@@ -82,8 +82,8 @@
   {/if}
   <div class="msg" class:error data-testid="fpn-msg">{msg}</div>
   <div class="msg" data-testid="fpn-last">{describe(fpn.last_calibration)}</div>
-  <p class="note">Subtracts the dark frame of the sensor from the image going to the ISP (raw captures are
-    not corrected): only its column pattern, or the full frame. Switching restarts the stream (the exposure
+  <p class="note">Subtracts the dark frame of the sensor from every frame, before the ISP, so raw captures
+    are corrected too: only its column pattern, or the full frame. Switching restarts the stream (the exposure
     and gain you set are kept).
     {#if fpn.can_calibrate}The service calibrates at start only when maps are missing. Calibrate captures new dark frames at every
       gain and the current exposure; with electrical black the sensor reads its pixels without their charge, so

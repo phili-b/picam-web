@@ -132,8 +132,8 @@ never touched. With the correction off, libcamera logs a warning at every config
 frame; with it on it logs `FPN dark frames for <sensor>: gain codes ..., column correction` (or `full frame
 correction`) and turns PiSP raw compression off. The mode is the file `<dir>/fpn_mode` (`column`, the default,
 or `full`), which libcamera also reads on every configure.
-The correction is applied to the ISP input only: raw frames (captures, DNG, noise figures, histograms)
-are never corrected, with the correction on or off.
+libcamera corrects each frame as it comes from the sensor, so the raw frames (captures, DNG, noise figures,
+histograms, the raw view) carry the correction as well as the ISP input.
 
 **Calibration.** For sensors with an electrical black readout (`can_calibrate`, at present the poncha110) the
 service captures the dark frames itself, with the lens open: electrical black reads the pixels without
@@ -144,7 +144,7 @@ the current exposure, and writes `<PICAM_FPN_DIR>/<sensor>/gain_<code>.pgm`. Ele
 column pattern only (the pixels are read without their charge), so for the `full` mode calibrate with
 `"electrical_black": false`: normal dark frames, with the light off or the lens covered. The maps there before are moved to
 `<sensor>.previous`. It then sets the register back to 0 and configures the camera again, which loads the new
-maps (the correction can stay on: the raw frames it averages are not corrected). libcamera uses only the
+maps. A correction that is on is switched off while the frames are captured and on again afterwards. libcamera uses only the
 column pattern of a map. On the poncha110 that pattern can be different after each power-up of the sensor
 and also changes with the exposure at the higher gains, so calibrate after the service starts, at the
 exposure you use. It takes about (frames + 8) frame times per gain.
