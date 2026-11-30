@@ -37,6 +37,8 @@ returns 503 while the service recovers the camera in the background.
 | DELETE | `/api/controls/remembered` | | forgets the stored controls: the next start uses the defaults |
 | GET | `/api/metadata` | | metadata of the latest frame (ISP statistics blobs left out) |
 | POST | `/api/mode` | body: `{"index": n}` | `{"mode": n, "rois": [...]}`; restarts the camera in that sensor mode and remembers it; 503 if libcamera refuses the mode |
+| GET | `/api/driver_settings` | | the sensor driver's own menu and on/off controls (V4L2 driver-specific controls of its sub-device; register access controls left out): `[{id, name, type ("menu" or "bool"), value, default, options: [[value, name]]}]`; `[]` without any |
+| PUT | `/api/driver_settings` | body: `{"id": n, "value": v}` | the settings after the change. Stops the camera, sets the control, configures the camera again and restores the controls set; 400 for an unknown id or value, 503 if the driver refuses it |
 | GET | `/api/frames` | | `error`, `frames`, `dropped`, `fps`, `expected_fps`, `last_gap_ms`, `max_gap_ms`, `view` (the raw area the preview shows, `[x0, y0, x1, y1]` in raw pixels) |
 | POST | `/api/frames/reset` | | the same, after resetting the counters |
 
@@ -70,6 +72,7 @@ during a noise capture stops it with 400 ("the sensor mode changed during the ca
 
 | Method | Path | Parameters | Response |
 |--------|------|------------|----------|
+| GET | `/api/raw/frame` | query `after` (optional, an `X-Time` from before) | the last analysed raw frame (4 per second, no capture): uint16 DN, row by row, as two byte planes (the low bytes of all pixels, then their high bytes), gzip compressed when the client accepts it (to about a third). Headers `X-Width`, `X-Height` (of the data), `X-Step` (frames over 2048 pixels across: every step-th pixel of every step-th row), `X-Bits`, `X-Raw-Width`, `X-Raw-Height`, `X-Time`. 204 when there is no newer frame than `after` |
 | GET | `/api/raw/crop` | query `x`, `y`, `w`, `h` (w and h 1-128) | pixel values in DN of that raw area of the last analysed frame (4 per second, no capture): `x`, `y`, `w`, `h` (clipped to the frame), `bits`, `width`, `height`, `age_s`, `values` (row by row) |
 | GET | `/api/histogram` | | `bits`, `channels` (`{name: counts}`, R/G/B or Y, up to 256 bins), `mean`, `min`, `max`; or `{"error": ...}` |
 | GET | `/api/rois` | | `[{name, x, y, w, h, mean, view}]`; `view` = `[u0, v0, u1, v1]` position on the preview (0..1) |
@@ -100,6 +103,56 @@ whose plugin profile has a banked register map (context 0 up to the number of co
 | POST | `/api/preview` | body: `{"quality": "high"}` | the same as GET; the camera is configured again (the stream size can change), the controls are kept and the choice is stored for the next start; 400 for an unknown name |
 | GET | `/api/tuning` | | `{"current": path or null, "files": [installed tuning files for this platform]}` |
 | POST | `/api/tuning` | body: `{"path": "/usr/share/libcamera/ipa/rpi/pisp/<file>.json"}`, or `{"path": null}` for the sensor's default file | 202 `{"restarting": true, "tuning_file": path, "instance": ...}`; the service checks that the file loads for this sensor (400 if not) and restarts with it a moment later |
+
+### FPN correction
+
+Fixed pattern noise (dark frame) correction of the ams-OSRAM libcamera fork, switched at runtime. It
+needs some setup; without it `available` is false and the web UI hides the switch.
+
+| Method | Path | Parameters | Response |
+|--------|------|------------|----------|
+| GET | `/api/fpn` | | `{"available", "enabled", "mode", "can_calibrate", "last_calibration"}`; `mode` is `column` or `full`, `last_calibration` what the last calibrate returned (also the automatic one at start) or null |
+| PUT | `/api/fpn` | body: `{"enabled": true}` and/or `{"mode": "full"}` | as GET, after the camera was configured again (like `POST /api/mode`, the controls set are kept); 400 if not available or an unknown mode, 503 if the camera fails |
+| POST | `/api/fpn/calibrate` | body: `{"frames": 30, "electrical_black": true}` (frames 10-1024) | `{"sensor", "frames", "exposure_us", "source", "auto", "time", "maps": [{"gain_code", "gain", "mean", "column_fpn", "offset_noise", "path"}]}` (`offset_noise`: the precision of the column offsets, 16-bit DN) plus the GET fields; 400 if `can_calibrate` is false |
+
+libcamera reads the dark frames from `<dir>/<sensor model>/gain_<code>.pgm`, where `<dir>` is the
+`fpn_dark_frame_dir` of its pipeline config file (`LIBCAMERA_RPI_CONFIG_FILE`). That file is read once per
+process, but the directory is looked at again on every camera configure. So `<dir>` is a symlink that the
+service creates (on) or removes (off); no libcamera restart is needed. Setup (example):
+
+```
+# the dark frames: /home/pi/fpn/<sensor model>/gain_<code>.pgm
+# /home/pi/fpn.yaml: libcamera's pipeline config, pointing at the link (not at the dark frames)
+{"version": 1.0, "target": "pisp", "pipeline_handler": {"fpn_dark_frame_dir": "/home/pi/fpn-active"}}
+# systemd drop-in (sudo systemctl edit picam-web)
+[Service]
+Environment=LIBCAMERA_RPI_CONFIG_FILE=/home/pi/fpn.yaml
+Environment=PICAM_FPN_DIR=/home/pi/fpn
+Environment=PICAM_FPN_LINK=/home/pi/fpn-active
+```
+
+The state is the link itself, so it survives a restart: create it once (`ln -s /home/pi/fpn
+/home/pi/fpn-active`) for FPN on at boot, or leave it out for off. A real directory at the link path is
+never touched. With the correction off, libcamera logs a warning at every configure that it found no dark
+frame; with it on it logs `FPN dark frames for <sensor>: gain codes ..., column correction` (or `full frame
+correction`) and turns PiSP raw compression off. The mode is the file `<dir>/fpn_mode` (`column`, the default,
+or `full`), which libcamera also reads on every configure.
+libcamera corrects each frame as it comes from the sensor, so the raw frames (captures, DNG, noise figures,
+histograms, the raw view) carry the correction as well as the ISP input.
+
+**Calibration.** For sensors with an electrical black readout (`can_calibrate`, at present the poncha110) the
+service captures the dark frames itself, with the lens open: electrical black reads the pixels without
+transferring their charge, so the frame sees no light but has the column pattern of a dark frame. `POST
+/api/fpn/calibrate` (and the service by itself at start, but only when a map is missing) sets electrical black (poncha110: register 0x0017 = 2, PIX_TG
+low; 1 and 3, PIX_RST high, change the column pattern), averages `frames` raw frames at every analogue gain at
+the current exposure, and writes `<PICAM_FPN_DIR>/<sensor>/gain_<code>.pgm`. Electrical black maps hold the
+column pattern only (the pixels are read without their charge), so for the `full` mode calibrate with
+`"electrical_black": false`: normal dark frames, with the light off or the lens covered. The maps there before are moved to
+`<sensor>.previous`. It then sets the register back to 0 and configures the camera again, which loads the new
+maps. A correction that is on is switched off while the frames are captured and on again afterwards. libcamera uses only the
+column pattern of a map. On the poncha110 that pattern can be different after each power-up of the sensor
+and also changes with the exposure at the higher gains, so calibrate after the service starts, at the
+exposure you use. It takes about (frames + 8) frame times per gain.
 
 ### Camera model
 

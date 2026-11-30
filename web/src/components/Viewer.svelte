@@ -3,9 +3,11 @@
   // Shift+drag to draw a ROI. Zoomed in far enough, the raw pixels themselves are drawn (from
   // /api/raw/crop, in DN) with a grid and their values. All drawing happens in one
   // requestAnimationFrame loop outside Svelte's rendering, so mouse moves never re-render the page.
+  // In the raw view (rawView.on) the raw frame (/api/raw/frame, 4 a second) is drawn instead of the
+  // preview, black at rawView.min and white at rawView.max, and the MJPEG stream is not read.
   import { untrack } from "svelte";
-  import { api, type RawCrop } from "../lib/api";
-  import { live } from "../lib/live.svelte";
+  import { api, type RawCrop, type RawFrame } from "../lib/api";
+  import { live, rawView } from "../lib/live.svelte";
 
   const RAW_IMAGE_FROM = 6;     // screen px per raw pixel from which the raw crop is drawn
   const GRID_FROM = 14;         // ... the pixel grid
@@ -28,8 +30,14 @@
   let roiDraft: { x: number; y: number; w: number; h: number } | null = null;
   let mouse: { x: number; y: number } | null = null;
 
-  const iw = () => frame?.width || 1;
-  const ih = () => frame?.height || 1;
+  // Raw view: the latest raw frame and its grey image for the current min and max
+  let raw: RawFrame | null = null;
+  let rawCanvas: HTMLCanvasElement | null = null;
+  let rawDrawn = { time: -1, min: -1, max: -1 };
+
+  // Without a preview frame yet (raw view since the page opened), view coordinates are raw pixels
+  const iw = () => frame?.width || live.info?.raw.size[0] || 1;
+  const ih = () => frame?.height || live.info?.raw.size[1] || 1;
   function viewRect(): [number, number, number, number] {
     const v = live.frames?.view;
     if (v) return v;
@@ -172,13 +180,15 @@
     if (w < 1 || h < 1 || w > 128 || h > 128) { crop = null; return; }
     try {
       const c = await api.rawCrop(x, y, w, h);
-      // Grey image of the raw values (gamma 1/2.2 to look like the preview), drawn without smoothing
+      // Grey image of the raw values, drawn without smoothing: in the raw view with its min and max,
+      // else with gamma 1/2.2 to look like the preview
       const full = (1 << c.bits) - 1;
+      const grey = rawView.on ? rawGrey() : (v: number) => Math.round(255 * Math.pow(Math.min(1, v / full), 1 / 2.2));
       const cc = cropCanvas ?? document.createElement("canvas");
       cc.width = c.w; cc.height = c.h;
       const ctx = cc.getContext("2d")!, data = ctx.createImageData(c.w, c.h);
       c.values.forEach((v, i) => {
-        const g = Math.round(255 * Math.pow(Math.min(1, v / full), 1 / 2.2));
+        const g = grey(v);
         data.data[4 * i] = data.data[4 * i + 1] = data.data[4 * i + 2] = g;
         data.data[4 * i + 3] = 255;
       });
@@ -188,6 +198,55 @@
     } catch { crop = null; }
   }
 
+  // DN -> grey 0..255, linear from rawView.min (black) to rawView.max (white)
+  function rawGrey() {
+    const lo = rawView.min, span = Math.max(1, rawView.max - rawView.min);
+    return (v: number) => Math.max(0, Math.min(255, Math.round(((v - lo) * 255) / span)));
+  }
+
+  // The 0.1 % and 99.9 % points of a raw frame, from a sample of ~100k pixels (for Auto)
+  function percentiles(data: Uint16Array): [number, number] {
+    const k = Math.max(1, Math.floor(data.length / 100_000));
+    const sample = new Uint16Array(Math.ceil(data.length / k));
+    for (let i = 0, j = 0; i < data.length; i += k) sample[j++] = data[i];
+    sample.sort();
+    const at = (p: number) => sample[Math.min(sample.length - 1, Math.floor(p * sample.length))];
+    return [at(0.001), at(0.999)];
+  }
+
+  let rawBusy = false;
+  async function fetchRaw() {
+    if (rawBusy || !rawView.on) return;
+    rawBusy = true;
+    try {
+      const f = await api.rawFrame(raw?.time);
+      if (f && rawView.on) {
+        const first = !raw;
+        raw = f;
+        rawView.bits = f.bits;
+        rawView.auto = percentiles(f.data);
+        if (first && fitted) resize();
+      }
+      rawView.error = "";
+    } catch (e) { rawView.error = (e as Error).message; }
+    rawBusy = false;
+  }
+
+  // The grey image of the raw frame, through a look-up table of every DN value
+  function rebuildRaw() {
+    if (!raw) return;
+    const r = raw, grey = rawGrey(), lut = new Uint32Array(1 << Math.max(1, r.bits));
+    for (let v = 0; v < lut.length; v++) { const g = grey(v); lut[v] = 0xff000000 | (g << 16) | (g << 8) | g; }
+    const cc = rawCanvas ?? document.createElement("canvas");
+    if (cc.width !== r.width || cc.height !== r.height) { cc.width = r.width; cc.height = r.height; }
+    const ctx = cc.getContext("2d")!, img = ctx.createImageData(r.width, r.height);
+    const px = new Uint32Array(img.data.buffer), top = lut.length - 1;
+    for (let i = 0; i < r.data.length; i++) px[i] = lut[Math.min(top, r.data[i])];
+    ctx.putImageData(img, 0, 0);
+    rawCanvas = cc;
+    rawDrawn = { time: r.time, min: rawView.min, max: rawView.max };
+  }
+
   function draw() {
     const ctx = canvas.getContext("2d")!;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -195,7 +254,13 @@
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     const spr = screenPerRaw();
     ctx.imageSmoothingEnabled = spr < 3;
-    if (frame) ctx.drawImage(frame, ox, oy, iw() * s, ih() * s);
+    if (rawView.on) {
+      if (raw && (raw.time !== rawDrawn.time || rawView.min !== rawDrawn.min || rawView.max !== rawDrawn.max)) rebuildRaw();
+      if (raw && rawCanvas) {
+        const [sx, sy] = rawToScreen(0, 0);
+        ctx.drawImage(rawCanvas, sx, sy, raw.rawWidth * spr, raw.rawHeight * spr);
+      }
+    } else if (frame) ctx.drawImage(frame, ox, oy, iw() * s, ih() * s);
 
     if (crop && cropCanvas && spr >= RAW_IMAGE_FROM) {
       const [sx, sy] = rawToScreen(crop.x, crop.y);
@@ -243,6 +308,8 @@
       let value = "";
       if (crop && rx >= crop.x && ry >= crop.y && rx < crop.x + crop.w && ry < crop.y + crop.h) {
         value = ` = ${crop.values[(ry - crop.y) * crop.w + (rx - crop.x)]} DN`;
+      } else if (rawView.on && raw && raw.step === 1 && rx >= 0 && ry >= 0 && rx < raw.width && ry < raw.height) {
+        value = ` = ${raw.data[ry * raw.width + rx]} DN`;
       }
       readout = roiDraft ? `ROI ${roiDraft.x}, ${roiDraft.y}, ${roiDraft.w}x${roiDraft.h}` : `x ${rx}, y ${ry}${value}`;
     }
@@ -303,7 +370,13 @@
       if (!signal.aborted) await new Promise((r) => setTimeout(r, 1000));
     }
   }
+  // The preview stream, or in the raw view the raw frames
   $effect(() => {
+    if (rawView.on) {
+      untrack(fetchRaw);
+      const id = setInterval(fetchRaw, 250);
+      return () => { clearInterval(id); raw = null; rawCanvas = null; rawDrawn = { time: -1, min: -1, max: -1 }; };
+    }
     const ctl = new AbortController();
     readStream(ctl.signal);
     return () => ctl.abort();

@@ -80,6 +80,28 @@ export interface RawCrop {
   values: number[];
 }
 
+/** A raw frame for the raw view (/api/raw/frame): DN, row by row; every step-th pixel of the raw frame. */
+export interface RawFrame {
+  width: number;
+  height: number;
+  step: number;
+  bits: number;
+  rawWidth: number;
+  rawHeight: number;
+  time: number;
+  data: Uint16Array;
+}
+
+/** One of the sensor driver's own menu or on/off controls (e.g. a readout mode). */
+export interface DriverSetting {
+  id: number;
+  name: string;
+  type: "menu" | "bool";
+  value: number;
+  default: number;
+  options: [number, string][];
+}
+
 export interface Histogram {
   bits?: number;
   channels?: Record<string, number[]>;
@@ -113,6 +135,29 @@ export interface CameraOverlay {
   reboot_pending: boolean;
 }
 
+/** libcamera's FPN (dark frame) correction; available only when the service has it set up. */
+export interface Fpn {
+  available: boolean;
+  enabled: boolean;
+  /** what libcamera subtracts: the column pattern of the maps or the full frame */
+  mode: "column" | "full";
+  /** the sensor has an electrical black readout: new maps can be captured without covering the lens */
+  can_calibrate: boolean;
+  /** the last calibration of the service (also the automatic one at start), or null */
+  last_calibration: FpnCalibration | null;
+}
+
+export interface FpnCalibration {
+  sensor: string;
+  frames: number;
+  exposure_us: number;
+  source: "electrical black" | "dark frame";
+  auto: boolean;
+  time: number;      // s since the epoch
+  error?: string;    // a failed automatic calibration
+  maps: { gain_code: number; gain: number; mean: number; column_fpn: number; offset_noise?: number; path: string }[];
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const r = await fetch(path, {
     method,
@@ -125,6 +170,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 const get = <T>(path: string) => request<T>("GET", path);
+
+/** uint16 values from their two byte planes: all low bytes, then all high bytes (/api/raw/frame). */
+function fromPlanes(bytes: Uint8Array): Uint16Array {
+  const n = bytes.length >> 1, out = new Uint16Array(n);
+  for (let i = 0; i < n; i++) out[i] = bytes[i] | (bytes[n + i] << 8);
+  return out;
+}
 const post = <T>(path: string, body?: unknown) => request<T>("POST", path, body);
 const put = <T>(path: string, body?: unknown) => request<T>("PUT", path, body);
 
@@ -215,6 +267,12 @@ export const api = {
   setPreview: (quality: string) => post<PreviewQuality>("/api/preview", { quality }),
   tuning: () => get<{ current: string | null; files: string[] }>("/api/tuning"),
   setTuning: (path: string | null) => post<{ instance: string }>("/api/tuning", { path }),
+  fpn: () => get<Fpn>("/api/fpn"),
+  setFpn: (change: { enabled?: boolean; mode?: Fpn["mode"] }) => put<Fpn>("/api/fpn", change),
+  calibrateFpn: (frames: number, electrical_black = true) =>
+    post<FpnCalibration & Fpn>("/api/fpn/calibrate", { frames, electrical_black }),
+  driverSettings: () => get<DriverSetting[]>("/api/driver_settings"),
+  setDriverSetting: (id: number, value: number) => put<DriverSetting[]>("/api/driver_settings", { id, value }),
   cameraOverlay: () => get<CameraOverlay>("/api/camera_overlay"),
   setCameraOverlay: (overlay: string, port: "cam0" | "cam1", mono: boolean) =>
     put<CameraOverlay>("/api/camera_overlay", { overlay, port, mono }),
@@ -223,6 +281,16 @@ export const api = {
   setRois: (rois: Roi[]) => put<Roi[]>("/api/rois", rois.map(({ name, x, y, w, h }) => ({ name, x, y, w, h }))),
   noise: (frames: number, roi: number[] | null) => post<Noise>("/api/noise", { frames, roi }),
   histogram: () => get<Histogram>("/api/histogram"),
+  /** The latest raw frame, or null if there is none newer than `after` (a RawFrame time). */
+  rawFrame: async (after?: number): Promise<RawFrame | null> => {
+    const r = await fetch(`/api/raw/frame${after === undefined ? "" : `?after=${after}`}`, { cache: "no-store" });
+    if (r.status === 204) return null;
+    if (!r.ok) throw new ApiError(errorText(await r.json().catch(() => null), r.statusText), r.status);
+    const n = (k: string) => Number(r.headers.get(k));
+    return { width: n("X-Width"), height: n("X-Height"), step: n("X-Step"), bits: n("X-Bits"),
+      rawWidth: n("X-Raw-Width"), rawHeight: n("X-Raw-Height"), time: n("X-Time"),
+      data: fromPlanes(new Uint8Array(await r.arrayBuffer())) };
+  },
   rawCrop: (x: number, y: number, w: number, h: number) =>
     get<RawCrop>(`/api/raw/crop?x=${x}&y=${y}&w=${w}&h=${h}`),
   ispStats: () => get<IspStats>("/api/isp_stats"),

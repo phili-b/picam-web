@@ -34,6 +34,8 @@ def setup():
     if os.environ.get("FAKE_DRIVER_CONTROLS", "1") != "0":
         import fake_subdev
         sensor_regs.open_driver_controls = fake_subdev.FakeSubdev
+        driver_settings = fake_subdev.FakeDriverSettings()
+        sensor_regs.open_driver_settings = lambda info: driver_settings
     state = os.environ.setdefault("FAKE_CAMERA_STATE", os.path.join(tempfile.gettempdir(), "picam_fake"))
     os.makedirs(state, exist_ok=True)
     fake_boot_dir(os.path.join(state, "boot"))

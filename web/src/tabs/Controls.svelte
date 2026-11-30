@@ -6,8 +6,10 @@
   import WhiteBalance from "../components/WhiteBalance.svelte";
   import TuningFile from "../components/TuningFile.svelte";
   import CameraModel from "../components/CameraModel.svelte";
+  import FpnCorrection from "../components/FpnCorrection.svelte";
   import DenoiseProfile from "../components/DenoiseProfile.svelte";
   import PreviewQuality from "../components/PreviewQuality.svelte";
+  import DriverSettings from "../components/DriverSettings.svelte";
 
   let ae = $state(true);
   let exposure = $state(10000);   // us
@@ -162,7 +164,11 @@
   </select>
 </div>
 
+<DriverSettings />
+
 <PreviewQuality />
+
+<FpnCorrection />
 
 <DenoiseProfile />
 
