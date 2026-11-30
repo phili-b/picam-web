@@ -6,6 +6,7 @@ Browser UI at http://<pi>/ (over the USB-C gadget: http://raspberrypi.local/), A
 """
 
 import argparse
+import gzip
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ import threading
 import time
 
 import numpy as np
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
@@ -354,11 +355,13 @@ def raw_crop(x: int, y: int, w: int = Query(..., ge=1, le=128), h: int = Query(.
         _unavailable(e)
 
 
-@app.get("/api/raw/frame", summary="The latest analysed raw frame (4 a second) for the raw view: little-endian "
-                                   "uint16 DN, row by row. Headers X-Width and X-Height (of the data), X-Step "
-                                   "(frames over 2048 pixels across: every step-th pixel), X-Bits, X-Raw-Width, "
-                                   "X-Raw-Height and X-Time. 204 if there is none newer than `after` (an X-Time)")
-def raw_frame(after: float | None = None):
+@app.get("/api/raw/frame", summary="The latest analysed raw frame (4 a second) for the raw view: uint16 DN, row by "
+                                   "row, as two planes: the low bytes of all pixels, then their high bytes; gzip "
+                                   "compressed when the client accepts it. Headers X-Width and X-Height (of the "
+                                   "data), X-Step (frames over 2048 pixels across: every step-th pixel), X-Bits, "
+                                   "X-Raw-Width, X-Raw-Height and X-Time. 204 if there is none newer than `after` "
+                                   "(an X-Time)")
+def raw_frame(request: Request, after: float | None = None):
     try:
         data, info = service.raw_frame(after)
     except RuntimeError as e:
@@ -366,7 +369,11 @@ def raw_frame(after: float | None = None):
     if data is None:
         return Response(status_code=204)
     headers = {f"X-{k.replace('_', '-').title()}": str(v) for k, v in info.items()}
-    return Response(data, media_type="application/octet-stream", headers={**headers, "Cache-Control": "no-store"})
+    headers["Cache-Control"] = "no-store"
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        data = gzip.compress(data, compresslevel=1)   # to about a third, in ~30 ms on a Pi 5
+        headers["Content-Encoding"] = "gzip"
+    return Response(data, media_type="application/octet-stream", headers=headers)
 
 
 @app.get("/api/histogram", summary="Live raw histogram (per channel)")

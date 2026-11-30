@@ -623,10 +623,11 @@ class CameraService:
     MAX_RAW_VIEW = 2048   # the raw view gets every step-th pixel of larger frames
 
     def raw_frame(self, after=None):
-        """The latest analysed raw frame (4 a second) for the raw view: (bytes, info). The bytes are
-        little-endian uint16 DN, row by row; frames over MAX_RAW_VIEW pixels across are subsampled
-        (every info["step"]-th pixel of every step-th row). (None, None) if that frame is not newer than
-        `after` (an info["time"] from before)."""
+        """The latest analysed raw frame (4 a second) for the raw view: (bytes, info). The bytes are the
+        uint16 DN values row by row, split in two planes: the low bytes of all pixels, then their high
+        bytes (the high bytes of 10- or 12-bit data are nearly constant, so the planes compress well).
+        Frames over MAX_RAW_VIEW pixels across are subsampled (every info["step"]-th pixel of every
+        step-th row). (None, None) if that frame is not newer than `after` (an info["time"] from before)."""
         last = self.live.last_image
         if last is None:
             raise RuntimeError(self.live.error or "no analysed frame yet")
@@ -636,7 +637,8 @@ class CameraService:
         height, width = img.shape
         step = -(-max(width, height) // self.MAX_RAW_VIEW)
         sub = np.ascontiguousarray(img[::step, ::step], dtype="<u2")
-        return sub.tobytes(), {"width": sub.shape[1], "height": sub.shape[0], "step": step, "bits": bits,
+        planes = sub.view(np.uint8).reshape(-1, 2).T.tobytes()
+        return planes, {"width": sub.shape[1], "height": sub.shape[0], "step": step, "bits": bits,
                                "raw_width": width, "raw_height": height, "time": at}
 
     def raw_crop(self, x, y, w, h):

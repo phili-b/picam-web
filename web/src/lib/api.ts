@@ -147,6 +147,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 const get = <T>(path: string) => request<T>("GET", path);
+
+/** uint16 values from their two byte planes: all low bytes, then all high bytes (/api/raw/frame). */
+function fromPlanes(bytes: Uint8Array): Uint16Array {
+  const n = bytes.length >> 1, out = new Uint16Array(n);
+  for (let i = 0; i < n; i++) out[i] = bytes[i] | (bytes[n + i] << 8);
+  return out;
+}
 const post = <T>(path: string, body?: unknown) => request<T>("POST", path, body);
 const put = <T>(path: string, body?: unknown) => request<T>("PUT", path, body);
 
@@ -255,7 +262,7 @@ export const api = {
     const n = (k: string) => Number(r.headers.get(k));
     return { width: n("X-Width"), height: n("X-Height"), step: n("X-Step"), bits: n("X-Bits"),
       rawWidth: n("X-Raw-Width"), rawHeight: n("X-Raw-Height"), time: n("X-Time"),
-      data: new Uint16Array(await r.arrayBuffer()) };
+      data: fromPlanes(new Uint8Array(await r.arrayBuffer())) };
   },
   rawCrop: (x: number, y: number, w: number, h: number) =>
     get<RawCrop>(`/api/raw/crop?x=${x}&y=${y}&w=${w}&h=${h}`),

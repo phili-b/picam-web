@@ -72,7 +72,7 @@ during a noise capture stops it with 400 ("the sensor mode changed during the ca
 
 | Method | Path | Parameters | Response |
 |--------|------|------------|----------|
-| GET | `/api/raw/frame` | query `after` (optional, an `X-Time` from before) | the last analysed raw frame (4 per second, no capture) as little-endian uint16 DN, row by row. Headers `X-Width`, `X-Height` (of the data), `X-Step` (frames over 2048 pixels across: every step-th pixel of every step-th row), `X-Bits`, `X-Raw-Width`, `X-Raw-Height`, `X-Time`. 204 when there is no newer frame than `after` |
+| GET | `/api/raw/frame` | query `after` (optional, an `X-Time` from before) | the last analysed raw frame (4 per second, no capture): uint16 DN, row by row, as two byte planes (the low bytes of all pixels, then their high bytes), gzip compressed when the client accepts it (to about a third). Headers `X-Width`, `X-Height` (of the data), `X-Step` (frames over 2048 pixels across: every step-th pixel of every step-th row), `X-Bits`, `X-Raw-Width`, `X-Raw-Height`, `X-Time`. 204 when there is no newer frame than `after` |
 | GET | `/api/raw/crop` | query `x`, `y`, `w`, `h` (w and h 1-128) | pixel values in DN of that raw area of the last analysed frame (4 per second, no capture): `x`, `y`, `w`, `h` (clipped to the frame), `bits`, `width`, `height`, `age_s`, `values` (row by row) |
 | GET | `/api/histogram` | | `bits`, `channels` (`{name: counts}`, R/G/B or Y, up to 256 bins), `mean`, `min`, `max`; or `{"error": ...}` |
 | GET | `/api/rois` | | `[{name, x, y, w, h, mean, view}]`; `view` = `[u0, v0, u1, v1]` position on the preview (0..1) |

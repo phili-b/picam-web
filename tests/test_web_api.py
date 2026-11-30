@@ -193,8 +193,10 @@ def test_raw_frame(client):
     w, h, step, bits = (int(r.headers[k]) for k in ("X-Width", "X-Height", "X-Step", "X-Bits"))
     assert (w, h, step, bits) == (640, 480, 1, 12)
     assert (r.headers["X-Raw-Width"], r.headers["X-Raw-Height"]) == ("640", "480")
-    img = np.frombuffer(r.content, "<u2").reshape(h, w)
-    assert img.max() < 4096
+    assert r.headers.get("Content-Encoding") == "gzip"   # httpx asks for it and unpacks it
+    planes = np.frombuffer(r.content, np.uint8).reshape(2, -1)
+    img = (planes[0] | planes[1].astype(np.uint16) << 8).reshape(h, w)
+    assert img.max() < 4096 and img.max() > 255
     assert client.get(f"/api/raw/frame?after={r.headers['X-Time']}").status_code in (200, 204)
     assert client.get("/api/raw/frame?after=1e12").status_code == 204   # nothing newer
 
@@ -205,7 +207,8 @@ def test_raw_frame_subsamples_large_frames(monkeypatch):
                                      "error": None})()
     data, info = service.raw_frame()
     assert (info["step"], info["width"], info["height"], info["raw_width"]) == (3, 1367, 1, 4100)
-    assert np.frombuffer(data, "<u2")[:3].tolist() == [0, 3, 6]
+    lo, hi = np.frombuffer(data, np.uint8).reshape(2, -1)
+    assert (lo[:3].tolist(), hi[:3].tolist()) == ([0, 3, 6], [0, 0, 0])
 
 
 def test_driver_settings(client):
